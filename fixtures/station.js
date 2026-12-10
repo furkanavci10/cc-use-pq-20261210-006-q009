@@ -39,6 +39,23 @@ export function gatewayRows() {
   ];
 }
 
+// 分阶段恢复 canonical 过程：
+// 会话 77 的 busy 继续信息在交接刻度 64 前已采纳生效；
+// 首个健康记录（seq7@58）之后的提前 free 请求（seq8 半写缺采）被回执拒绝；
+// 稳定空闲确认（seq15@114）后的 reopen free 于 118 采纳；AC 枪另有独立开放链。
+export function recoveryGatewayRows() {
+  return [
+    offer('rcv-session-busy', 1, 1, 46, 'busy', 5),
+    ack('rcv-session-busy', 48),
+    offer('rcv-free-early', 1, 2, 63, 'free', 7),
+    ack('rcv-free-early', 64, 'rejected'),
+    offer('rcv-reopen-free', 1, 3, 116, 'free', 15),
+    ack('rcv-reopen-free', 118),
+    offer('rcv-ac-free', 2, 1, 148, 'free', 20),
+    ack('rcv-ac-free', 150),
+  ];
+}
+
 export async function fileIdentity(path) {
   const bytes = await readFile(path);
   return { file: basename(path), sha256: sha256(bytes) };
@@ -55,25 +72,28 @@ export async function writeManifest(directory, manifest) {
   await writeFile(join(directory, 'manifest.json'), JSON.stringify(manifest, null, 2) + '\n');
 }
 
-export async function makeStation(executable, directory, mode = 'fault', rows = gatewayRows()) {
+export async function makeStation(executable, directory, mode = 'fault', rows = gatewayRows(), options = {}) {
   await mkdir(directory, { recursive: true });
-  const names = ['segment-early.bin', 'segment-retry.bin', 'segment-late.bin']
-    .map((name) => join(directory, name));
-  execFileSync(executable, [mode, ...names], { timeout: 5000 });
+  const fileNames = options.snapshotFiles
+    ?? ['segment-early.bin', 'segment-retry.bin', 'segment-late.bin'];
+  const paths = fileNames.map((name) => join(directory, name));
+  execFileSync(executable, [mode, ...paths], { timeout: 5000 });
+  const includeNames = options.includeSnapshots
+    ?? (mode === 'repaired' || mode === 'recovery' ? fileNames : [fileNames[0], fileNames[2]]);
   const snapshots = await Promise.all(
-    (mode === 'repaired' ? names : [names[0], names[2]]).map(fileIdentity));
+    includeNames.map((name) => fileIdentity(join(directory, name))));
   const manifest = {
     schema: 1,
-    station: 'ring-rehearsal',
+    station: options.station ?? 'ring-rehearsal',
     boot: 17,
-    period: { from: 10, to: 90 },
+    period: options.period ?? { from: 10, to: 90 },
     ports: [
       { index: 1, id: 'north-dc', connector: 'dc', minimumAmps: 40 },
       { index: 2, id: 'south-ac', connector: 'ac', minimumAmps: 16 },
     ],
     snapshots,
     gateway: await writeGateway(directory, rows),
-    policy: { maxSilence: 24, idleConfirm: 10, publicLifetime: 30 },
+    policy: options.policy ?? { maxSilence: 24, idleConfirm: 10, publicLifetime: 30 },
   };
   await writeManifest(directory, manifest);
   return manifest;

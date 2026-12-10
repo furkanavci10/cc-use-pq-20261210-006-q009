@@ -3,6 +3,7 @@ import { explain, inspectBundle } from '../audit/inspection.js';
 import { publishReport, readReport, verifyReport } from '../audit/report-file.js';
 import { qualityWindow } from '../audit/quality.js';
 import { tracePoint } from '../audit/trace.js';
+import { reviewRecovery } from '../audit/recovery.js';
 import { parseVisits, reviewVisits } from '../station/visits.js';
 import { MAX_GATEWAY, readLocal } from '../recorder/contract.js';
 
@@ -15,6 +16,9 @@ const HELP = [
   '  verify <报告路径> <采集包目录> [预期摘要]',
   '  quality <报告路径> <ac|dc|all> <起点> <终点>',
   '  visits <报告路径> <到场 NDJSON 路径>',
+  '  recovery <报告路径> <采集包目录> [交接刻度]',
+  '    分阶段恢复值班入口：既有会话继续资格、新接车确认资格、两类信息的回执生效核对；',
+  '    给交接刻度时只按当时快照与回执复现上一班有限服务说明（别名 restore/handover/duty）。',
 ].join('\n');
 
 function ordinal(value) {
@@ -72,6 +76,24 @@ const commands = {
       const input = parseVisits(await readLocal(visits, MAX_GATEWAY));
       return reviewVisits(saved.report, input);
     },
+  },
+  recovery: {
+    sizes: [2, 3],
+    async invoke([report, root, handoverTick]) {
+      return reviewRecovery(report, root, handoverTick === undefined ? null : ordinal(handoverTick));
+    },
+  },
+  restore: {
+    sizes: [2, 3],
+    invoke: (args) => commands.recovery.invoke(args),
+  },
+  handover: {
+    sizes: [2, 3],
+    invoke: (args) => commands.recovery.invoke(args),
+  },
+  duty: {
+    sizes: [2, 3],
+    invoke: (args) => commands.recovery.invoke(args),
   },
   verify: {
     sizes: [2, 3],

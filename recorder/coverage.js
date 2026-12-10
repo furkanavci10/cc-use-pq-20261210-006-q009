@@ -71,7 +71,8 @@ function gapsAndReplay(order, cursor) {
   return { events, gaps };
 }
 
-export async function readRecorder(root, manifest) {
+export async function readRecorder(root, manifest, options = {}) {
+  const asOfTick = Number.isInteger(options.asOfTick) ? options.asOfTick : null;
   const ports = new Set(manifest.ports.map(({ index }) => index));
   const snapshots = [];
   let capacity;
@@ -84,23 +85,33 @@ export async function readRecorder(root, manifest) {
     }
     snapshots.push({ ...snapshot, sha256: descriptor.sha256 });
   }
-  const last = snapshots.at(-1);
-  const { records, order, diagnostics, duplicates } = assemble(snapshots);
-  if (last.captureTick < manifest.period.to) {
+  const lastDeclared = snapshots.at(-1);
+  // 交接刻度重放只承认捕获时刻不晚于刻度的快照；其后的可信补读不能改写当时结论。
+  const chosen = asOfTick === null
+    ? snapshots
+    : snapshots.filter((snapshot) => snapshot.captureTick <= asOfTick);
+  if (!chosen.length) {
+    throw new Error('交接刻度之前没有可采信的环快照');
+  }
+  const { records, order, diagnostics, duplicates } = assemble(chosen);
+  // 包完整性仍以全部声明快照的末次捕获为准；顺序矛盾等问题由 assemble 先抛出。
+  if (lastDeclared.captureTick < manifest.period.to) {
     throw new Error('最后一次环快照早于复盘时段终点');
   }
-  const { events, gaps } = gapsAndReplay(order, last.cursor);
+  const viewLast = chosen.at(-1);
+  const { events, gaps } = gapsAndReplay(order, viewLast.cursor);
   return {
     events,
     records,
+    asOfTick,
     coverage: {
-      cursor: last.cursor,
-      captureTick: last.captureTick,
+      cursor: viewLast.cursor,
+      captureTick: viewLast.captureTick,
       committed: records.size,
       duplicates,
-      missing: last.cursor - records.size,
+      missing: viewLast.cursor - records.size,
       gaps: gaps.map(({ kind, ...gap }) => gap),
-      snapshots: snapshots.map(({ file, cursor, captureTick, sha256 }) => ({
+      snapshots: chosen.map(({ file, cursor, captureTick, sha256 }) => ({
         file, cursor, captureTick, sha256,
       })),
       unusableCopies: diagnostics,

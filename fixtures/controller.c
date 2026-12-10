@@ -99,14 +99,63 @@ static int snapshot(struct recorder *rec, const char *path, uint32_t tick) {
     return fclose(file) == 0 && complete;
 }
 
+static int run_recovery(struct recorder *rec, int argc, char **argv) {
+    if (argc != 6) {
+        return 2;
+    }
+    enum { R_PRESENT = 1, R_PLUG = 2, R_ENABLED = 4, R_ENERGIZED = 8, R_SELF_TEST = 16 };
+    const uint16_t idle_bits = (uint16_t)(R_PRESENT | R_ENABLED | R_SELF_TEST);
+    const uint16_t live_bits = (uint16_t)(R_PRESENT | R_PLUG | R_ENABLED | R_ENERGIZED);
+
+    /* 故障前：同一 DC 枪上的会话 77 已有多帧独立带电凭据。 */
+    idle(rec, 10, 1);                                  /* seq 1 */
+    idle(rec, 20, 1);                                  /* seq 2 */
+    observe(rec, 28, 1, live_bits, 0, 80, 77, 5800);    /* seq 3 会话开始 */
+    observe(rec, 36, 1, live_bits, 0, 80, 77, 6100);    /* seq 4 */
+    observe(rec, 44, 1, live_bits, 0, 80, 77, 6300);    /* seq 5 */
+    observe(rec, 50, 1, idle_bits, 44, 0, 77, 0);      /* seq 6 故障帧仍带会话号 */
+    idle(rec, 58, 1);                                  /* seq 7 消除后首个健康记录 */
+    /* seq 8：恢复后会话恢复帧，在首份快照中半写，形成一段采集缺失。 */
+    observe(rec, 62, 1, live_bits, 0, 80, 77, 6500);  /* seq 8 */
+    uint32_t mark = rec->slots[7].begin;
+    rec->slots[7].begin = mark - 1;
+    if (!snapshot(rec, argv[2], 64)) {
+        return 4;                                      /* segment-early：半写槽 */
+    }
+    rec->slots[7].begin = mark;
+    if (!snapshot(rec, argv[3], 66)) {
+        return 5;                                      /* segment-retry：可信补读 */
+    }
+    observe(rec, 70, 1, live_bits, 0, 80, 77, 6600);  /* seq 9 会话继续 */
+    observe(rec, 78, 1, live_bits, 0, 80, 77, 6800);  /* seq 10 */
+    idle(rec, 84, 2);                                  /* seq 11 另一把 AC 枪独立采样 */
+    observe(rec, 90, 1, live_bits, 0, 80, 77, 1600);  /* seq 12 会话收尾功率 */
+    if (!snapshot(rec, argv[4], 94)) {
+        return 6;                                      /* segment-mid：保留 seq5..12 */
+    }
+    idle(rec, 100, 1);                                 /* seq 13 会话结束，空闲确认起点 */
+    idle(rec, 108, 1);                                 /* seq 14 尚未满 idleConfirm=12 */
+    idle(rec, 114, 1);                                 /* seq 15 满 14 刻度，确认空闲 */
+    idle(rec, 122, 1);                                 /* seq 16 稳定观察 */
+    idle(rec, 128, 2);                                 /* seq 17 AC 枪 */
+    idle(rec, 130, 1);                                 /* seq 18 */
+    idle(rec, 138, 1);                                 /* seq 19 */
+    idle(rec, 146, 2);                                 /* seq 20 AC 枪 */
+    if (!snapshot(rec, argv[5], 160)) {
+        return 7;                                      /* segment-late：环内 seq13..20 */
+    }
+    return munmap(rec, sizeof *rec) == 0 ? 0 : 7;
+}
+
 int main(int argc, char **argv) {
-    if (argc != 5) {
+    if (argc < 5) {
         return 2;
     }
     int nominal = strcmp(argv[1], "nominal") == 0;
     int torn = strcmp(argv[1], "torn") == 0;
     int repaired = strcmp(argv[1], "repaired") == 0;
-    if (!nominal && !torn && !repaired && strcmp(argv[1], "fault") != 0) {
+    int recovery = strcmp(argv[1], "recovery") == 0;
+    if (!nominal && !torn && !repaired && !recovery && strcmp(argv[1], "fault") != 0) {
         return 2;
     }
     struct recorder *rec = mmap(NULL, sizeof *rec, PROT_READ | PROT_WRITE,
@@ -119,6 +168,9 @@ int main(int argc, char **argv) {
     rec->head.stride = sizeof(struct slot);
     rec->head.capacity = CAPACITY;
     rec->head.boot = BOOT;
+    if (recovery) {
+        return run_recovery(rec, argc, argv);
+    }
     idle(rec, 10, 1);
     idle(rec, 12, 2);
     idle(rec, 20, 1);

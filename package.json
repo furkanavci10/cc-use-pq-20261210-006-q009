@@ -8,6 +8,8 @@
     "start": "node bin/station-audit.js",
     "test": "node --test",
     "build": "node tools/build-check.js",
-    "acceptance": "node fixtures/acceptance.js"
+    "acceptance": "node fixtures/acceptance.js",
+    "recovery": "node bin/station-audit.js recovery",
+    "duty": "node bin/station-audit.js recovery"
   }
 }

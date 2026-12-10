@@ -25,7 +25,8 @@ function acknowledgement(line) {
   return line;
 }
 
-function* rows(text, portIds) {
+export function* gatewayRows(text, portIds, options = {}) {
+  const asOfTick = Number.isInteger(options.asOfTick) ? options.asOfTick : null;
   const lines = text.split('\n');
   if (lines.at(-1) === '') {
     lines.pop();
@@ -35,6 +36,10 @@ function* rows(text, portIds) {
   }
   for (const [index, line] of lines.entries()) {
     const row = json(line, `发布记录第 ${index + 1} 行`);
+    // 交接刻度重放时，刻度之后才出现的网关行在当时并不存在。
+    if (asOfTick !== null && Number.isInteger(row?.tick) && row.tick > asOfTick) {
+      continue;
+    }
     if (row?.kind === 'offer') {
       yield { message: proposal(row, portIds), line: index + 1 };
     } else if (row?.kind === 'ack') {
@@ -45,7 +50,11 @@ function* rows(text, portIds) {
   }
 }
 
-function statusAtOffer(offer, origins, maxSilence) {
+function rows(text, portIds) {
+  return gatewayRows(text, portIds);
+}
+
+export function statusAtOffer(offer, origins, maxSilence) {
   const origin = origins.get(offer.sourceSequence);
   if (!origin) return 'source-unavailable';
   if (origin.port !== offer.port) return 'source-port-mismatch';
@@ -181,11 +190,11 @@ export function captureReceipt(text, ports, receiptId) {
   return records;
 }
 
-export async function readGateway(root, manifest, origins) {
+export async function readGateway(root, manifest, origins, options = {}) {
   const bytes = await readDeclared(root, manifest.gateway, MAX_GATEWAY);
   const gateway = new GatewayReceipts(manifest, origins);
   const ports = new Set(manifest.ports.map(({ index }) => index));
-  for (const { message } of rows(utf8(bytes, '发布回执'), ports)) {
+  for (const { message } of gatewayRows(utf8(bytes, '发布回执'), ports, options)) {
     gateway.add(message);
   }
   return { sha256: manifest.gateway.sha256, ...gateway.finish() };
